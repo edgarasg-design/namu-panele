@@ -23,21 +23,41 @@
   var SUPABASE_ANON="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRxcGt1aHhmZ2Rwb2NhaHdoY21jIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMTU5MzksImV4cCI6MjExMjU5MTkzOX0.A5o65ofsjrjtFdjhpt-fhkUIwDLGL5HL1clORydWPO8";
   function hexToBytes(x){var a=new Uint8Array(x.length/2);for(var i=0;i<a.length;i++)a[i]=parseInt(x.substr(i*2,2),16);return a}
   function bytesToB64u(a){var bin="";a.forEach(function(b){bin+=String.fromCharCode(b)});return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+  /* Kartojimas: panelė (Muse webview) gali būti sustabdyta, kol
+     atidarytas šis langas, ir praleisti pirmą siuntimą. Todėl tokeną
+     kartojam kas 3 s iki 10 min ir iškart, kai langas vėl matomas /
+     gauna fokusą — grįžusi panelė persiprenumeruoja ir pagauna kartojimą. */
+  var lastPayload=null,lastBody=null,repeatTimer=null,repeatUntil=0;
+  function broadcastNow(){
+    if(lastPayload)post(lastPayload);
+    if(lastBody)fetch(SUPABASE_URL+"/realtime/v1/api/broadcast",{method:"POST",
+      headers:{apikey:SUPABASE_ANON,Authorization:"Bearer "+SUPABASE_ANON,"Content-Type":"application/json"},
+      body:lastBody,keepalive:true}).catch(function(){});
+  }
+  function armRepeat(){
+    repeatUntil=Date.now()+10*60*1000;
+    broadcastNow();
+    if(repeatTimer)clearInterval(repeatTimer);
+    repeatTimer=setInterval(function(){
+      if(Date.now()>repeatUntil){clearInterval(repeatTimer);repeatTimer=null;return}
+      broadcastNow();
+    },3000);
+  }
+  document.addEventListener("visibilitychange",function(){
+    if(document.visibilityState==="visible"&&lastPayload)broadcastNow()});
+  window.addEventListener("focus",function(){if(lastPayload)broadcastNow()});
+  window.addEventListener("pageshow",function(){if(lastPayload)broadcastNow()});
   /* Supabase Realtime relay: šifruotas tokenas į vienkartinį kanalą.
-     Panelė jį prenumeruoja — veikia be opener/localStorage. Kartojam
-     kas 5 s iki 2 min, jei panelė tuo metu krovėsi. */
+     Panelė jį prenumeruoja — veikia be opener/localStorage. */
   function relaySend(payload){
     if(!state||!relayKey||!window.crypto||!crypto.subtle)return;
     var iv=crypto.getRandomValues(new Uint8Array(12));
     crypto.subtle.importKey("raw",hexToBytes(relayKey),{name:"AES-GCM"},false,["encrypt"])
     .then(function(k){return crypto.subtle.encrypt({name:"AES-GCM",iv:iv},k,new TextEncoder().encode(JSON.stringify(payload)))})
     .then(function(buf){
-      var body=JSON.stringify({messages:[{topic:"namu-auth-"+state,event:"auth",
+      lastBody=JSON.stringify({messages:[{topic:"namu-auth-"+state,event:"auth",
         payload:{iv:bytesToB64u(iv),data:bytesToB64u(new Uint8Array(buf))}}]});
-      function post(){fetch(SUPABASE_URL+"/realtime/v1/api/broadcast",{method:"POST",
-        headers:{apikey:SUPABASE_ANON,Authorization:"Bearer "+SUPABASE_ANON,"Content-Type":"application/json"},
-        body:body,keepalive:true}).catch(function(){})}
-      post();var n=0,iv2=setInterval(function(){post();if(++n>=24)clearInterval(iv2)},5000);
+      armRepeat();
     }).catch(function(){});
   }
   function readStored(){
@@ -61,10 +81,9 @@
        (?poll=1) — jis tą įrašą mato net kai opener prarastas
        (Muse programėlės webview) ir perduoda panelei postMessage. */
     try{localStorage.setItem(KEY,JSON.stringify(payload))}catch(e){}
+    lastPayload=payload;
     relaySend(payload);
-    post(payload);
-    /* Kartojam kelis kartus — jei panelė tuo metu dar krovėsi. */
-    var n=0,iv=setInterval(function(){post(payload);if(++n>=10)clearInterval(iv)},1000);
+    armRepeat();
   }
   /* ---- Poll režimas: paslėptas iframe panelėje ---- */
   if(q.get("poll")==="1"){
@@ -90,12 +109,16 @@
         try{localStorage.removeItem(KEY)}catch(err){}
       }
     });
+    document.addEventListener("visibilitychange",function(){
+      if(document.visibilityState==="visible")reply()});
+    window.addEventListener("focus",reply);
+    window.addEventListener("pageshow",reply);
     setInterval(reply,2000);
     return;
   }
   function showOk(){
     btn.style.display="none";
-    msg.innerHTML='<span class="ok">Prisijungta ✓</span><br>Grįžk į Namų panelę — ten jau kraunami tavo grojaraščiai. Šį langą gali uždaryti.';
+    msg.innerHTML='<span class="ok">Prisijungta ✓</span><br>Grįžk į Namų panelę — ten kraunami tavo grojaraščiai. Šį langą gali uždaryti, bet palauk 10 sekundžių, kad panelė spėtų gauti prisijungimą.';
   }
   function showErr(text){
     btn.disabled=false;btn.style.display="";btn.textContent="Bandyk dar kartą";
@@ -110,7 +133,7 @@
     if(h.get("access_token")){
       showOk();
       send({ok:true,access_token:h.get("access_token"),expires_in:h.get("expires_in")||3600});
-      setTimeout(function(){try{window.close()}catch(e){}},1200);
+      setTimeout(function(){try{window.close()}catch(e){}},10000);
       return;
     }
     if(h.get("error")){
