@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Namų panelė — Google prisijungimas</title>
 <style>body{font-family:system-ui,sans-serif;background:#101828;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}.card{max-width:420px;text-align:center;background:#1d2939;border-radius:24px;padding:32px}button{font-size:18px;padding:16px 24px;border:0;border-radius:999px;background:#fff;color:#111;cursor:pointer;font-weight:700}button:disabled{opacity:.6}#msg{opacity:.9;line-height:1.5}.ok{font-size:22px;font-weight:800}</style>
-</head><body><div class="card">
+</head><body><div class="card" id="card">
 <h1>Namų panelė</h1>
 <p id="msg">Paspausk ir pasirink savo Google paskyrą — kaip bet kuriame tinklalapyje.</p>
 <button id="go">Prisijungti su Google</button>
@@ -13,27 +13,72 @@
   "use strict";
   var CLIENT_ID="722635411366-7a7jltoa8evokhm55liql387nb8hcr6d.apps.googleusercontent.com";
   var REDIRECT_URI="https://edgarasg-design.github.io/namu-panele/auth/";
+  var KEY="namu-panele-auth";
   var q=new URLSearchParams(location.search);
   var msg=document.getElementById("msg"),btn=document.getElementById("go");
   function storedState(){try{return sessionStorage.getItem("namu-auth-state")||""}catch(e){return ""}}
   var state=q.get("state")||storedState()||"";
-  function send(payload){
-    payload.type="namu-panele-google-auth";payload.state=state;
-    try{localStorage.setItem("namu-panele-auth",JSON.stringify(payload))}catch(e){}
+  function readStored(){
+    try{var p=JSON.parse(localStorage.getItem(KEY)||"null");return p&&p.type==="namu-panele-google-auth"?p:null}catch(e){return null}
+  }
+  function fresh(p){
+    if(!p)return false;
+    if(state&&p.state!==state)return false;
+    /* Tokenas galioja ~1 val.; relay įrašą priimam 10 min. */
+    return !p.ts||Date.now()-p.ts<10*60*1000;
+  }
+  function post(payload){
     if(window.opener){try{window.opener.postMessage(payload,"*")}catch(e){}}
     if(window.parent&&window.parent!==window){try{window.parent.postMessage(payload,"*")}catch(e){}}
+    try{var bc=new BroadcastChannel("namu-panele-auth");bc.postMessage(payload);bc.close()}catch(e){}
+  }
+  function send(payload){
+    payload.type="namu-panele-google-auth";payload.state=state;payload.ts=Date.now();
+    /* Pagrindinis relay: tokenas išsaugomas ŠIO (github.io) adreso
+       localStorage. Panelė laiko paslėptą iframe iš to paties adreso
+       (?poll=1) — jis tą įrašą mato net kai opener prarastas
+       (Muse programėlės webview) ir perduoda panelei postMessage. */
+    try{localStorage.setItem(KEY,JSON.stringify(payload))}catch(e){}
+    post(payload);
+    /* Kartojam kelis kartus — jei panelė tuo metu dar krovėsi. */
+    var n=0,iv=setInterval(function(){post(payload);if(++n>=10)clearInterval(iv)},1000);
+  }
+  /* ---- Poll režimas: paslėptas iframe panelėje ---- */
+  if(q.get("poll")==="1"){
+    document.getElementById("card").style.display="none";
+    document.body.style.background="transparent";
+    function reply(){
+      var p=readStored();
+      if(fresh(p)&&window.parent&&window.parent!==window){
+        try{window.parent.postMessage(p,"*")}catch(e){}
+      }
+    }
+    reply();
+    /* Kai prisijungimo langas įrašo tokeną, šiame iframe suveikia
+       storage įvykis (tas pats adresas) — iškart perduodam panelei. */
+    window.addEventListener("storage",function(e){if(e.key===KEY)reply()});
+    try{var bc2=new BroadcastChannel("namu-panele-auth");
+        bc2.onmessage=function(e){if(e.data&&fresh(e.data))reply()}}catch(e){}
+    window.addEventListener("message",function(e){
+      var d=e.data;if(!d)return;
+      if(d.type==="namu-panele-auth-poll")reply();
+      if(d.type==="namu-panele-auth-ack"){
+        /* Panelė tokeną gavo — relay įrašą išvalom. */
+        try{localStorage.removeItem(KEY)}catch(err){}
+      }
+    });
+    setInterval(reply,2000);
+    return;
   }
   function showOk(){
     btn.style.display="none";
-    msg.innerHTML='<span class="ok">Prisijungta ✓</span><br>Grįžk į Namų panelę — ten jau kraunami tavo grojaraščiai. Šis langas užsidarys pats.';
+    msg.innerHTML='<span class="ok">Prisijungta ✓</span><br>Grįžk į Namų panelę — ten jau kraunami tavo grojaraščiai. Šį langą gali uždaryti.';
   }
   function showErr(text){
     btn.disabled=false;btn.style.display="";btn.textContent="Bandyk dar kartą";
     msg.textContent=text;
   }
-  /* 1) Grįžimas iš Google redirect srauto: tokenas/klaida hash'e.
-        Tai pagrindinis kelias — GIS popup-in-popup telefone likdavo
-        baltas po paskyros pasirinkimo ir callback neateidavo. */
+  /* Grįžimas iš Google redirect srauto: tokenas/klaida hash'e. */
   if(location.hash&&location.hash.length>1){
     var h=new URLSearchParams(location.hash.slice(1));
     var hashState=h.get("state")||"";
@@ -42,7 +87,7 @@
     if(h.get("access_token")){
       showOk();
       send({ok:true,access_token:h.get("access_token"),expires_in:h.get("expires_in")||3600});
-      setTimeout(function(){try{window.close()}catch(e){}},900);
+      setTimeout(function(){try{window.close()}catch(e){}},1200);
       return;
     }
     if(h.get("error")){
@@ -54,9 +99,7 @@
       return;
     }
   }
-  /* 2) Pradžia: redirect į Google TAME PAČIAME lange (ne popup).
-        Reikia, kad REDIRECT_URI būtų įrašytas Google konsolėje prie
-        OAuth client „Authorized redirect URIs“. */
+  /* Pradžia: redirect į Google TAME PAČIAME lange (ne popup). */
   function start(){
     btn.disabled=true;
     msg.textContent="Einama į Google prisijungimą… pasirink savo paskyrą.";
