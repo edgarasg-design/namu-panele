@@ -18,6 +18,28 @@
   var msg=document.getElementById("msg"),btn=document.getElementById("go");
   function storedState(){try{return sessionStorage.getItem("namu-auth-state")||""}catch(e){return ""}}
   var state=q.get("state")||storedState()||"";
+  var relayKey=q.get("k")||"";try{if(relayKey)sessionStorage.setItem("namu-auth-k",relayKey);else relayKey=sessionStorage.getItem("namu-auth-k")||""}catch(e){}
+  var SUPABASE_URL="https://dqpkuhxfgdpocahwhcmc.supabase.co";
+  var SUPABASE_ANON="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRxcGt1aHhmZ2Rwb2NhaHdoY21jIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMTU5MzksImV4cCI6MjExMjU5MTkzOX0.A5o65ofsjrjtFdjhpt-fhkUIwDLGL5HL1clORydWPO8";
+  function hexToBytes(x){var a=new Uint8Array(x.length/2);for(var i=0;i<a.length;i++)a[i]=parseInt(x.substr(i*2,2),16);return a}
+  function bytesToB64u(a){var bin="";a.forEach(function(b){bin+=String.fromCharCode(b)});return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+  /* Supabase Realtime relay: šifruotas tokenas į vienkartinį kanalą.
+     Panelė jį prenumeruoja — veikia be opener/localStorage. Kartojam
+     kas 5 s iki 2 min, jei panelė tuo metu krovėsi. */
+  function relaySend(payload){
+    if(!state||!relayKey||!window.crypto||!crypto.subtle)return;
+    var iv=crypto.getRandomValues(new Uint8Array(12));
+    crypto.subtle.importKey("raw",hexToBytes(relayKey),{name:"AES-GCM"},false,["encrypt"])
+    .then(function(k){return crypto.subtle.encrypt({name:"AES-GCM",iv:iv},k,new TextEncoder().encode(JSON.stringify(payload)))})
+    .then(function(buf){
+      var body=JSON.stringify({messages:[{topic:"namu-auth-"+state,event:"auth",
+        payload:{iv:bytesToB64u(iv),data:bytesToB64u(new Uint8Array(buf))}}]});
+      function post(){fetch(SUPABASE_URL+"/realtime/v1/api/broadcast",{method:"POST",
+        headers:{apikey:SUPABASE_ANON,Authorization:"Bearer "+SUPABASE_ANON,"Content-Type":"application/json"},
+        body:body,keepalive:true}).catch(function(){})}
+      post();var n=0,iv2=setInterval(function(){post();if(++n>=24)clearInterval(iv2)},5000);
+    }).catch(function(){});
+  }
   function readStored(){
     try{var p=JSON.parse(localStorage.getItem(KEY)||"null");return p&&p.type==="namu-panele-google-auth"?p:null}catch(e){return null}
   }
@@ -39,6 +61,7 @@
        (?poll=1) — jis tą įrašą mato net kai opener prarastas
        (Muse programėlės webview) ir perduoda panelei postMessage. */
     try{localStorage.setItem(KEY,JSON.stringify(payload))}catch(e){}
+    relaySend(payload);
     post(payload);
     /* Kartojam kelis kartus — jei panelė tuo metu dar krovėsi. */
     var n=0,iv=setInterval(function(){post(payload);if(++n>=10)clearInterval(iv)},1000);
