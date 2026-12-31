@@ -17,7 +17,9 @@
   var msg=document.getElementById("msg"),btn=document.getElementById("go");
   function send(payload){
     payload.type="namu-panele-google-auth";payload.state=state;
+    try{localStorage.setItem("namu-panele-auth",JSON.stringify(payload))}catch(e){}
     if(window.opener){try{window.opener.postMessage(payload,"*")}catch(e){}}
+    if(window.parent&&window.parent!==window){try{window.parent.postMessage(payload,"*")}catch(e){}}
   }
   function fail(text){msg.textContent=text;btn.disabled=false;send({ok:false,error:text});}
   function start(){
@@ -30,9 +32,9 @@
       scope:"https://www.googleapis.com/auth/youtube.readonly",
       callback:function(resp){
         if(resp&&resp.access_token){
-          msg.textContent="Prisijungta ✓ Grįžtama į panelę…";
+          msg.textContent="Prisijungta ✓ Tokenas perduotas panelei.";
           send({ok:true,access_token:resp.access_token,expires_in:resp.expires_in||3600});
-          setTimeout(function(){window.close()},600);
+          if(q.get("embed")!=="1")setTimeout(function(){window.close()},600);
         }else fail("Google negrąžino prisijungimo. Bandyk dar kartą.");
       },
       error_callback:function(err){
