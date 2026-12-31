@@ -55,8 +55,16 @@
     crypto.subtle.importKey("raw",hexToBytes(relayKey),{name:"AES-GCM"},false,["encrypt"])
     .then(function(k){return crypto.subtle.encrypt({name:"AES-GCM",iv:iv},k,new TextEncoder().encode(JSON.stringify(payload)))})
     .then(function(buf){
-      lastBody=JSON.stringify({messages:[{topic:"namu-auth-"+state,event:"auth",
-        payload:{iv:bytesToB64u(iv),data:bytesToB64u(new Uint8Array(buf))}}]});
+      var enc={iv:bytesToB64u(iv),data:bytesToB64u(new Uint8Array(buf))};
+      lastBody=JSON.stringify({messages:[{topic:"namu-auth-"+state,event:"auth",payload:enc}]});
+      /* Nuolatinis relay: šifruotas tokenas į ntfy.sh temą (cache 12 val.).
+         Panelė jį pasiims GET poll net jei šis langas jau uždarytas. */
+      (function storePut(n){
+        fetch("https://ntfy.sh/namu-auth-"+state,{method:"POST",mode:"cors",
+          credentials:"omit",keepalive:true,body:JSON.stringify(enc)})
+        .then(function(r){if(!r.ok&&n<3)setTimeout(function(){storePut(n+1)},3000)})
+        .catch(function(){if(n<3)setTimeout(function(){storePut(n+1)},3000)});
+      })(0);
       armRepeat();
     }).catch(function(){});
   }
