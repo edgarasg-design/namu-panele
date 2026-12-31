@@ -2,52 +2,75 @@
 <html lang="lt"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Namų panelė — Google prisijungimas</title>
-<style>body{font-family:system-ui,sans-serif;background:#101828;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}.card{max-width:420px;text-align:center;background:#1d2939;border-radius:24px;padding:32px}button{font-size:18px;padding:16px 24px;border:0;border-radius:999px;background:#fff;color:#111;cursor:pointer;font-weight:700}#msg{opacity:.85;line-height:1.5}</style>
+<style>body{font-family:system-ui,sans-serif;background:#101828;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}.card{max-width:420px;text-align:center;background:#1d2939;border-radius:24px;padding:32px}button{font-size:18px;padding:16px 24px;border:0;border-radius:999px;background:#fff;color:#111;cursor:pointer;font-weight:700}button:disabled{opacity:.6}#msg{opacity:.9;line-height:1.5}.ok{font-size:22px;font-weight:800}</style>
 </head><body><div class="card">
 <h1>Namų panelė</h1>
 <p id="msg">Paspausk ir pasirink savo Google paskyrą — kaip bet kuriame tinklalapyje.</p>
 <button id="go">Prisijungti su Google</button>
 </div>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 (function(){
+  "use strict";
   var CLIENT_ID="722635411366-7a7jltoa8evokhm55liql387nb8hcr6d.apps.googleusercontent.com";
+  var REDIRECT_URI="https://edgarasg-design.github.io/namu-panele/auth/";
   var q=new URLSearchParams(location.search);
-  var state=q.get("state")||"";
   var msg=document.getElementById("msg"),btn=document.getElementById("go");
+  function storedState(){try{return sessionStorage.getItem("namu-auth-state")||""}catch(e){return ""}}
+  var state=q.get("state")||storedState()||"";
   function send(payload){
     payload.type="namu-panele-google-auth";payload.state=state;
     try{localStorage.setItem("namu-panele-auth",JSON.stringify(payload))}catch(e){}
     if(window.opener){try{window.opener.postMessage(payload,"*")}catch(e){}}
     if(window.parent&&window.parent!==window){try{window.parent.postMessage(payload,"*")}catch(e){}}
   }
-  function fail(text){msg.textContent=text;btn.disabled=false;send({ok:false,error:text});}
-  function start(){
-    if(!window.google||!google.accounts||!google.accounts.oauth2){
-      msg.textContent="Kraunamas Google prisijungimas…";setTimeout(start,300);return;
+  function showOk(){
+    btn.style.display="none";
+    msg.innerHTML='<span class="ok">Prisijungta ✓</span><br>Grįžk į Namų panelę — ten jau kraunami tavo grojaraščiai. Šis langas užsidarys pats.';
+  }
+  function showErr(text){
+    btn.disabled=false;btn.style.display="";btn.textContent="Bandyk dar kartą";
+    msg.textContent=text;
+  }
+  /* 1) Grįžimas iš Google redirect srauto: tokenas/klaida hash'e.
+        Tai pagrindinis kelias — GIS popup-in-popup telefone likdavo
+        baltas po paskyros pasirinkimo ir callback neateidavo. */
+  if(location.hash&&location.hash.length>1){
+    var h=new URLSearchParams(location.hash.slice(1));
+    var hashState=h.get("state")||"";
+    if(hashState)state=hashState;
+    history.replaceState(null,"",location.pathname);
+    if(h.get("access_token")){
+      showOk();
+      send({ok:true,access_token:h.get("access_token"),expires_in:h.get("expires_in")||3600});
+      setTimeout(function(){try{window.close()}catch(e){}},900);
+      return;
     }
-    btn.disabled=true;msg.textContent="Atsidaro Google langas…";
-    var client=google.accounts.oauth2.initTokenClient({
-      client_id:CLIENT_ID,
-      scope:"https://www.googleapis.com/auth/youtube.readonly",
-      callback:function(resp){
-        if(resp&&resp.access_token){
-          msg.textContent="Prisijungta ✓ Tokenas perduotas panelei.";
-          send({ok:true,access_token:resp.access_token,expires_in:resp.expires_in||3600});
-          if(q.get("embed")!=="1")setTimeout(function(){window.close()},600);
-        }else fail("Google negrąžino prisijungimo. Bandyk dar kartą.");
-      },
-      error_callback:function(err){
-        var t=err&&err.type?err.type:"";
-        fail(t==="popup_closed"?"Prisijungimo langas uždarytas. Paspausk dar kartą ir pasirink paskyrą.":
-             "Nepavyko prisijungti prie Google. Bandyk dar kartą.");
-      }
-    });
-    client.requestAccessToken({prompt:"select_account"});
+    if(h.get("error")){
+      var err=h.get("error");
+      var text=err==="access_denied"
+        ?"Prisijungimas atšauktas. Paspausk ir pasirink savo paskyrą."
+        :"Google atsakė klaida „"+err+"“. Paspausk ir bandyk dar kartą.";
+      showErr(text);send({ok:false,error:text});
+      return;
+    }
+  }
+  /* 2) Pradžia: redirect į Google TAME PAČIAME lange (ne popup).
+        Reikia, kad REDIRECT_URI būtų įrašytas Google konsolėje prie
+        OAuth client „Authorized redirect URIs“. */
+  function start(){
+    btn.disabled=true;
+    msg.textContent="Einama į Google prisijungimą… pasirink savo paskyrą.";
+    try{sessionStorage.setItem("namu-auth-state",state)}catch(e){}
+    var url="https://accounts.google.com/o/oauth2/v2/auth"+
+      "?client_id="+encodeURIComponent(CLIENT_ID)+
+      "&redirect_uri="+encodeURIComponent(REDIRECT_URI)+
+      "&response_type=token"+
+      "&scope="+encodeURIComponent("https://www.googleapis.com/auth/youtube.readonly")+
+      "&state="+encodeURIComponent(state)+
+      "&prompt=select_account";
+    location.href=url;
   }
   btn.addEventListener("click",start);
-  // Panelė atidaro šį langą paspaudimu — pradedam iškart, antras
-  // paspaudimas čia reikalingas tik jei naršyklė užblokavo automatinį langą.
-  if(q.get("auto")==="1")window.addEventListener("load",function(){setTimeout(start,350)});
+  if(q.get("auto")==="1")setTimeout(start,250);
 })();
 </script></body></html>
